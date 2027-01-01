@@ -25,7 +25,7 @@ PRIVACY = ('privacy.html', 'en/privacy.html')
 REQUIRED = tuple(PAGES) + ('site.css', 'appcast.xml', 'README.md',
                            'LEITPLANKEN.md', 'scripts/verify.sh',
                            'tests/static.py')
-MIN_SELF_TESTS = 105
+MIN_SELF_TESTS = 108
 
 AT = chr(64)
 LOCAL = 'enrico'
@@ -52,6 +52,7 @@ ANY_AIITY = re.compile(r'([a-z0-9._+-]{1,64})' + spaced(
     '', AT_TOKEN, 'aiity', DOT_TOKEN, 'de') + r'(?![a-z0-9-])')
 COMMENT = re.compile(r'<!--.*?(?:--!?>|\Z)', re.S)
 TAG = re.compile(r'</?[a-z!?][^<>]*>', re.I)
+CDATA = re.compile(r'<!\[CDATA\[(.*?)\]\]>', re.S)
 LOOKALIKES = str.maketrans('\u0430\u0435\u0456\u043e\u0440\u0441\u0443\u0501\u0442',
                            'aeiopcydt')
 
@@ -79,6 +80,18 @@ def decoded(text):
     return text.translate(LOOKALIKES)
 
 
+class Text(HTMLParser):
+    """Text as a browser sees it, whatever the attributes contain."""
+    def __init__(self, text):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+        self.feed(text)
+        self.close()
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
 def contact_errors(path, data):
     """Scan raw bytes as UTF-8 and Latin-1, with and without markup."""
     found = set()
@@ -87,7 +100,11 @@ def contact_errors(path, data):
         full = decoded(raw)
         exact, joined = {full}, set()
         if not binary:
-            for text in (raw.replace('\0', ''), full):
+            clean = CDATA.sub(r'\1', raw.replace('\0', ''))
+            for text in (clean, CDATA.sub(r'\1', full)):
+                parts = Text(text).parts
+                exact.add(decoded(' '.join(parts)))
+                joined.add(decoded(''.join(parts)))
                 plain = COMMENT.sub('', text)
                 exact.add(decoded(TAG.sub(' ', plain)))
                 joined.update(decoded(t) for t in (
@@ -458,6 +475,8 @@ def self_tests():
         'double entity': L + '&amp;#64;' + D,
         'all entities': ''.join('&#%d;' % ord(c) for c in full),
         'entity dot': L + AT + 'aiity&period;de',
+        'greater-than in attribute': '%s<i title="a>b">%s</i>%s' % (L, AT, D),
+        'less-than in attribute': '%s<i title="a<b">%s</i>%s' % (L, AT, D),
         'escaped tags': '%s&lt;b&gt;%s&lt;/b&gt;%s' % (L, AT, D),
         'square at': L + '[at]' + D,
         'round at': L + ' (at) ' + D,
@@ -550,6 +569,9 @@ def self_tests():
             ('signature', 'AAAA', 'AAA', 'edSignature'),
             ('date', 'Tue, 20 Oct 2026', 'someday', 'pubDate')):
         expect('appcast ' + label, change('appcast.xml', old, new), wanted)
+    expect('contact split by CDATA', change(
+        'appcast.xml', '<title>A', '<title>%s<![CDATA[%s]]>%s' % (L, AT, D)),
+        'appcast.xml: forbidden contact')
     expect('appcast without items', dict(base, **{'appcast.xml':
            b'<rss version="2.0"><channel><title>A</title></channel></rss>'}), 'no items')
     expect('empty repository', {}, 'required file')
